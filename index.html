@@ -251,6 +251,10 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <button onclick="toggleSoundFX()" id="btn-sound-toggle" class="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-xs transition flex items-center gap-1.5">
+          <i class="fa-solid fa-volume-high"></i>
+          <span>Sound: ON</span>
+        </button>
         <button onclick="toggleCloudModal()" class="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold text-xs transition flex items-center gap-1.5">
           <i class="fa-solid fa-cloud-arrow-up"></i>
           <span>Cloud Setup</span>
@@ -459,21 +463,6 @@
     </div>
 
   </section>
-
-  <!-- MODAL XÁC NHẬN XÓA BẢNG XẾP HẠNG -->
-  <div id="clear-confirm-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-white rounded-3xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
-      <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 mx-auto flex items-center justify-center text-xl">
-        <i class="fa-solid fa-trash-can"></i>
-      </div>
-      <h3 class="font-extrabold text-lg text-slate-900">Clear All Results?</h3>
-      <p class="text-xs text-slate-600">This will remove all current student scores from the live leaderboard. Make sure you exported the CSV file first!</p>
-      <div class="flex items-center justify-center gap-2 pt-1">
-        <button onclick="closeClearModal()" class="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition">Cancel</button>
-        <button onclick="confirmClearAllLeaderboard()" class="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition">Yes, Clear All</button>
-      </div>
-    </div>
-  </div>
 
   <!-- MODAL CẤU HÌNH CLOUD SYNC CHO GITHUB PAGES (51 ĐIỆN THOẠI) -->
   <div id="cloud-setup-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -692,8 +681,7 @@
     ];
 
     // =========================================================================
-    // DÁN CẤU HÌNH FIREBASE CỦA BẠN VÀO ĐÂY 1 LẦN DUY NHẤT (NẾU MUỐN CỐ ĐỊNH TRÊN GITHUB)
-    // Sau khi dán xong và đẩy lên GitHub, link gốc https://... sẽ chạy thẳng không cần ?cfg=
+    // CẤU HÌNH FIREBASE ĐÃ ĐƯỢC GẮN CỨNG CHO DỰ ÁN QUIZ-TOAN-DC21B
     // =========================================================================
     const HARDCODED_FIREBASE_CONFIG = {
       apiKey: "AIzaSyBv_h767IuOQEjiFbcrdCeLn0s85oNF1CI",
@@ -732,59 +720,168 @@
     let studentTimerInterval = null;
     let tvTimerInterval = null;
 
-    function resolveFirebaseConfig() {
-      if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-        return JSON.parse(__firebase_config);
+    // =========================================================================
+    // BỘ TỔNG HỢP NHẠC NỀN THI ĐẤU & HIỆU ỨNG ÂM THANH (WEB AUDIO API)
+    // =========================================================================
+    let soundEnabled = true;
+    let audioCtx = null;
+    let bgmInterval = null;
+    let bgmStep = 0;
+
+    function ensureAudioCtx() {
+      if (!audioCtx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) audioCtx = new AudioContext();
       }
-      if (HARDCODED_FIREBASE_CONFIG && HARDCODED_FIREBASE_CONFIG.apiKey && HARDCODED_FIREBASE_CONFIG.projectId) {
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function playTone(freq, duration = 0.14, type = 'triangle', gainVal = 0.12, delay = 0) {
+      if (!soundEnabled) return;
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
+      try {
+        const now = ctx.currentTime + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(gainVal, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + duration + 0.02);
+      } catch (e) {}
+    }
+
+    function playJoinPopSFX() {
+      playTone(587.33, 0.09, 'sine', 0.11, 0);     // D5
+      playTone(880.00, 0.14, 'sine', 0.11, 0.06);  // A5
+    }
+
+    function playLockClickSFX() {
+      playTone(523.25, 0.08, 'triangle', 0.12, 0); // C5
+      playTone(659.25, 0.11, 'triangle', 0.12, 0.05); // E5
+    }
+
+    function playRevealChimeSFX() {
+      playTone(523.25, 0.15, 'triangle', 0.15, 0);    // C5
+      playTone(659.25, 0.15, 'triangle', 0.15, 0.09); // E5
+      playTone(783.99, 0.28, 'triangle', 0.16, 0.18); // G5
+    }
+
+    function playVictoryFanfareSFX() {
+      const notes = [
+        { f: 523.25, d: 0.14, t: 0.00 }, // C5
+        { f: 659.25, d: 0.14, t: 0.13 }, // E5
+        { f: 783.99, d: 0.14, t: 0.26 }, // G5
+        { f: 1046.50, d: 0.45, t: 0.39 } // C6
+      ];
+      notes.forEach(n => playTone(n.f, n.d, 'triangle', 0.18, n.t));
+    }
+
+    function startQuizBattleBGM() {
+      if (bgmInterval || !soundEnabled) return;
+      ensureAudioCtx();
+      // Giai điệu bass + marimba sôi động nhịp 135 BPM kiểu game show
+      const bassNotes = [130.81, 130.81, 164.81, 196.00, 146.83, 146.83, 174.61, 196.00];
+      const leadNotes = [523.25, 0, 659.25, 587.33, 523.25, 659.25, 783.99, 659.25];
+      bgmStep = 0;
+      bgmInterval = setInterval(() => {
+        if (!soundEnabled || sessionState.status !== 'question') {
+          stopQuizBattleBGM();
+          return;
+        }
+        const idx = bgmStep % bassNotes.length;
+        playTone(bassNotes[idx], 0.16, 'triangle', 0.065, 0);
+        if (leadNotes[idx] > 0) {
+          playTone(leadNotes[idx], 0.13, 'sine', 0.055, 0.02);
+        }
+        bgmStep++;
+      }, 235);
+    }
+
+    function stopQuizBattleBGM() {
+      if (bgmInterval) {
+        clearInterval(bgmInterval);
+        bgmInterval = null;
+      }
+    }
+
+    window.toggleSoundFX = function() {
+      soundEnabled = !soundEnabled;
+      const btn = document.getElementById('btn-sound-toggle');
+      if (soundEnabled) {
+        ensureAudioCtx();
+        btn.className = "px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-xs transition flex items-center gap-1.5";
+        btn.innerHTML = '<i class="fa-solid fa-volume-high"></i><span>Sound: ON</span>';
+        playLockClickSFX();
+        if (sessionState.status === 'question') startQuizBattleBGM();
+      } else {
+        stopQuizBattleBGM();
+        btn.className = "px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 font-bold text-xs transition flex items-center gap-1.5";
+        btn.innerHTML = '<i class="fa-solid fa-volume-xmark"></i><span>Sound: OFF</span>';
+      }
+    };
+
+    function resolveFirebaseConfig() {
+      if (HARDCODED_FIREBASE_CONFIG && HARDCODED_FIREBASE_CONFIG.apiKey) {
         return HARDCODED_FIREBASE_CONFIG;
       }
-      const urlParams = new URLSearchParams(window.location.search);
-      const encodedCfg = urlParams.get('cfg');
-      if (encodedCfg) {
-        try {
-          const decoded = JSON.parse(atob(decodeURIComponent(encodedCfg)));
-          if (decoded && decoded.apiKey && decoded.projectId) return decoded;
-        } catch (e) {}
+      if (typeof __firebase_config !== 'undefined' && __firebase_config) {
+        try { return JSON.parse(__firebase_config); } catch (e) {}
       }
       try {
-        const saved = window['local' + 'Storage'].getItem('dot_product_fb_cfg');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+        const params = new URLSearchParams(window.location.search);
+        const cfgParam = params.get('cfg');
+        if (cfgParam) {
+          const decoded = JSON.parse(atob(decodeURIComponent(cfgParam)));
+          if (decoded && decoded.apiKey) {
+            localStorage.setItem('quiz_12a1_firebase_cfg', JSON.stringify(decoded));
+            return decoded;
+          }
         }
       } catch (e) {}
-      if (window.name && window.name.startsWith('FB_CFG:')) {
-        try {
-          return JSON.parse(window.name.slice(7));
-        } catch (e) {}
-      }
+      try {
+        const saved = localStorage.getItem('quiz_12a1_firebase_cfg');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed && parsed.apiKey) return parsed;
+        }
+      } catch (e) {}
       return null;
     }
 
-    function buildShareableQuizUrl() {
-      const baseUrl = window.location.href.split('?')[0].split('#')[0];
-      if (HARDCODED_FIREBASE_CONFIG && HARDCODED_FIREBASE_CONFIG.apiKey) {
-        return baseUrl;
+    function updateCloudBadge(status, label) {
+      const badge = document.getElementById('cloud-status-badge');
+      if (!badge) return;
+      if (status === 'connected') {
+        badge.className = "text-[10px] font-bold px-2 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300";
+        badge.innerHTML = `<i class="fa-solid fa-wifi mr-1"></i>${label}`;
+      } else {
+        badge.className = "text-[10px] font-bold px-2 py-0.2 rounded-full bg-amber-500/20 text-amber-300";
+        badge.innerHTML = `<i class="fa-solid fa-triangle-exclamation mr-1"></i>${label}`;
       }
-      if (activeFirebaseConfig && typeof __firebase_config === 'undefined') {
-        const encoded = encodeURIComponent(btoa(JSON.stringify(activeFirebaseConfig)));
-        return `${baseUrl}?cfg=${encoded}`;
-      }
-      return baseUrl;
     }
 
     async function initCloudSync() {
-      const badge = document.getElementById('cloud-status-badge');
+      activeFirebaseConfig = resolveFirebaseConfig();
+      if (!activeFirebaseConfig) {
+        updateCloudBadge('local', 'Local Demo Mode (Click Cloud Setup)');
+        syncAllViews();
+        return;
+      }
+
       try {
-        const firebaseConfig = resolveFirebaseConfig();
-        if (!firebaseConfig) throw new Error("Missing Firebase config");
-        activeFirebaseConfig = firebaseConfig;
+        if (unsubSession) { unsubSession(); unsubSession = null; }
+        if (unsubPlayers) { unsubPlayers(); unsubPlayers = null; }
 
-        if (unsubSession) unsubSession();
-        if (unsubPlayers) unsubPlayers();
-
-        const app = initializeApp(firebaseConfig, `liveQuiz_${Date.now()}`);
+        const app = initializeApp(activeFirebaseConfig, "live-tv-sync-" + Date.now());
         auth = getAuth(app);
         db = getFirestore(app);
 
@@ -793,20 +890,21 @@
         } else {
           await signInAnonymously(auth);
         }
-
         currentUser = auth.currentUser;
-        if (!currentUser) return;
+        updateCloudBadge('connected', 'Live TV & Phone Sync');
 
-        badge.className = "text-[10px] font-bold px-2 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300";
-        badge.innerHTML = '<i class="fa-solid fa-wifi mr-1"></i>Live TV &amp; Phone Sync';
-
-        // 1. Lắng nghe trạng thái điều khiển của Giáo viên trên TV
-        const sessionDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_session', 'current');
+        // 1. Lắng nghe trạng thái câu hỏi hiện tại từ TV Giáo viên
+        const sessionDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_session', 'state');
         unsubSession = onSnapshot(
           sessionDocRef,
-          (docSnap) => {
-            if (docSnap.exists()) {
-              sessionState = { ...sessionState, ...docSnap.data() };
+          (snap) => {
+            if (snap.exists()) {
+              const data = snap.data();
+              sessionState = {
+                status: data.status || 'lobby',
+                qIndex: Number(data.qIndex || 0),
+                questionStartedAt: Number(data.questionStartedAt || Date.now())
+              };
             }
             syncAllViews();
           },
@@ -818,140 +916,131 @@
         unsubPlayers = onSnapshot(
           playersColRef,
           (snapshot) => {
+            const prevCount = playersMap.size;
             const nextMap = new Map();
             snapshot.forEach((d) => {
               nextMap.set(d.id, { id: d.id, ...d.data() });
             });
             playersMap = nextMap;
+            if (nextMap.size > prevCount && sessionState.status === 'lobby') {
+              playJoinPopSFX();
+            }
             syncAllViews();
           },
           (err) => console.error("Players listener error:", err)
         );
       } catch (err) {
-        badge.className = "text-[10px] font-bold px-2 py-0.2 rounded-full bg-slate-700 text-slate-300";
-        badge.innerHTML = '<i class="fa-solid fa-desktop mr-1"></i>Local Session (Click Cloud Setup)';
+        console.error("Firebase init failed:", err);
+        updateCloudBadge('local', 'Sync Error (Check Cloud Setup)');
         syncAllViews();
       }
     }
 
-    async function pushSessionStateToCloud(newState) {
-      sessionState = { ...sessionState, ...newState };
+    function typesetMath(el) {
+      if (window.MathJax && window.MathJax.typesetPromise) {
+        window.MathJax.typesetPromise(el ? [el] : undefined).catch(() => {});
+      }
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast-banner');
+      toast.textContent = msg;
+      toast.classList.remove('opacity-0');
+      setTimeout(() => toast.classList.add('opacity-0'), 2400);
+    }
+
+    // =========================================================================
+    // ĐIỀU HƯỚNG VIEW & ĐỒNG BỘ GIAO DIỆN HỌC SINH <-> MÀN CHIẾU TV
+    // =========================================================================
+    window.switchView = function(viewName) {
+      const studentEl = document.getElementById('view-student');
+      const teacherEl = document.getElementById('view-teacher');
+      const btnStudent = document.getElementById('nav-student');
+      const btnTeacher = document.getElementById('nav-teacher');
+
+      if (viewName === 'student') {
+        studentEl.classList.remove('hidden');
+        teacherEl.classList.add('hidden');
+        btnStudent.className = "px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5";
+        btnTeacher.className = "px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition flex items-center gap-1.5 relative";
+      } else {
+        studentEl.classList.add('hidden');
+        teacherEl.classList.remove('hidden');
+        btnTeacher.className = "px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5 relative";
+        btnStudent.className = "px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition flex items-center gap-1.5";
+        updateLobbyQrImage();
+      }
       syncAllViews();
-      if (db && currentUser) {
-        try {
-          const sessionDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_session', 'current');
-          await setDoc(sessionDocRef, sessionState);
-        } catch (e) {
-          console.error("Failed to update session state:", e);
-        }
-      }
-    }
+    };
 
-    async function pushMyPlayerStateToCloud() {
-      if (!myPlayerId) return;
-      const stats = computePlayerTotals(myAnswers);
-      const playerRecord = {
-        id: myPlayerId,
-        name: myName,
-        group: myGroup,
-        answers: myAnswers,
-        totalPoints: stats.totalPoints,
-        correctCount: stats.correctCount,
-        totalTime: stats.totalTime
-      };
-      playersMap.set(myPlayerId, playerRecord);
-      syncAllViews();
-
-      if (db && currentUser) {
-        try {
-          const playerDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_players', myPlayerId);
-          await setDoc(playerDocRef, playerRecord);
-        } catch (e) {
-          console.error("Failed to save player state:", e);
-        }
-      }
+    function syncAllViews() {
+      document.getElementById('live-count-badge').textContent = playersMap.size;
+      syncStudentScreen();
+      syncTeacherTvScreen();
     }
 
     // =========================================================================
-    // 3. TÍNH ĐIỂM TỰ ĐỘNG THEO ĐỘ CHÍNH XÁC + TỐC ĐỘ TỪNG CÂU
-    // =========================================================================
-    function calculateQuestionPoints(isCorrect, timeSec) {
-      if (!isCorrect) return 0;
-      // Thang 1.000 điểm/câu: trả lời đúng dưới 2s đạt tối đa 1.000đ, giảm dần theo giây nhưng tối thiểu 500đ
-      const clampedTime = Math.max(0, Math.min(30, timeSec));
-      const speedBonus = Math.round(500 * (1 - clampedTime / 30));
-      return 500 + speedBonus;
-    }
-
-    function computePlayerTotals(answersObj) {
-      let totalPoints = 0;
-      let correctCount = 0;
-      let totalTime = 0;
-      if (answersObj) {
-        Object.values(answersObj).forEach((ans) => {
-          if (ans) {
-            totalPoints += Number(ans.points || 0);
-            if (ans.isCorrect) correctCount++;
-            totalTime += Number(ans.timeSec || 0);
-          }
-        });
-      }
-      return {
-        totalPoints,
-        correctCount,
-        totalTime: Number(totalTime.toFixed(1))
-      };
-    }
-
-    function getSortedPlayers() {
-      const list = Array.from(playersMap.values()).map((p) => {
-        const totals = computePlayerTotals(p.answers);
-        return { ...p, ...totals };
-      });
-      // Xếp hạng: Tổng điểm cao nhất -> Số câu đúng nhiều nhất -> Tổng thời gian nhanh nhất
-      return list.sort((a, b) => {
-        if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-        if (b.correctCount !== a.correctCount) return b.correctCount - a.correctCount;
-        return a.totalTime - b.totalTime;
-      });
-    }
-
-    // =========================================================================
-    // 4. ĐỒNG BỘ GIAO DIỆN ĐIỆN THOẠI HỌC SINH THEO NHỊP ĐIỀU KHIỂN CỦA TIVI
+    // LOGIC MÀN HÌNH ĐIỆN THOẠI HỌC SINH
     // =========================================================================
     window.selectStudentGroup = function(grp) {
       myGroup = grp;
-      for (let i = 1; i <= 4; i++) {
-        const el = document.getElementById(`grp-pill-${i}`);
-        el.className = i === grp
-          ? "grp-pill py-2.5 rounded-xl border-2 border-sky-600 bg-sky-50 text-sky-800 font-extrabold text-sm transition"
-          : "grp-pill py-2.5 rounded-xl border-2 border-slate-200 bg-white text-slate-700 font-extrabold text-sm transition";
-      }
+      document.querySelectorAll('.grp-pill').forEach((btn, idx) => {
+        if (idx + 1 === grp) {
+          btn.className = "grp-pill py-2.5 rounded-xl border-2 border-sky-600 bg-sky-50 text-sky-800 font-extrabold text-sm transition";
+        } else {
+          btn.className = "grp-pill py-2.5 rounded-xl border-2 border-slate-200 bg-white text-slate-700 font-extrabold text-sm transition";
+        }
+      });
     };
 
     window.joinLiveSession = async function() {
       const nameInput = document.getElementById('input-student-name').value.trim();
-      const errBox = document.getElementById('login-error');
+      const errEl = document.getElementById('login-error');
       if (!nameInput) {
-        errBox.classList.remove('hidden');
+        errEl.classList.remove('hidden');
         return;
       }
-      errBox.classList.add('hidden');
-      myName = nameInput;
-      myPlayerId = `stu_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      myAnswers = {};
+      errEl.classList.add('hidden');
 
-      await pushMyPlayerStateToCloud();
-      showToast(`Joined Lobby as ${myName}!`);
+      ensureAudioCtx();
+      playJoinPopSFX();
+
+      myName = nameInput;
+      myPlayerId = (currentUser && currentUser.uid) ? currentUser.uid : ('stu_' + Date.now() + '_' + Math.floor(Math.random() * 1000));
+      myAnswers = {};
+      localRenderedQKey = "";
+
+      const playerRecord = {
+        id: myPlayerId,
+        name: myName,
+        group: myGroup,
+        answers: {},
+        totalPoints: 0,
+        score: 0,
+        totalTime: 0,
+        joinedAt: Date.now()
+      };
+
+      playersMap.set(myPlayerId, playerRecord);
+
+      if (db && currentUser) {
+        try {
+          const pRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_players', myPlayerId);
+          await setDoc(pRef, playerRecord);
+        } catch (err) {
+          console.error("Join write failed:", err);
+        }
+      }
+
+      syncAllViews();
     };
 
-    function syncStudentView() {
+    function syncStudentScreen() {
       const loginBox = document.getElementById('student-login-box');
       const lobbyBox = document.getElementById('student-lobby-box');
       const quizBox = document.getElementById('student-quiz-box');
       const resultBox = document.getElementById('student-result-box');
 
-      // Nếu học sinh chưa nhập tên -> luôn hiện màn hình đăng nhập
       if (!myPlayerId) {
         loginBox.classList.remove('hidden');
         lobbyBox.classList.add('hidden');
@@ -968,7 +1057,7 @@
         resultBox.classList.add('hidden');
         document.getElementById('lobby-student-name').textContent = myName;
         document.getElementById('lobby-student-group').textContent = `Group ${myGroup} • Class 12A1`;
-        if (studentTimerInterval) clearInterval(studentTimerInterval);
+        stopStudentTimer();
         return;
       }
 
@@ -976,135 +1065,116 @@
         lobbyBox.classList.add('hidden');
         quizBox.classList.add('hidden');
         resultBox.classList.remove('hidden');
-        if (studentTimerInterval) clearInterval(studentTimerInterval);
+        stopStudentTimer();
 
-        const totals = computePlayerTotals(myAnswers);
+        const stats = computePlayerStats(myAnswers);
         document.getElementById('res-student-name').textContent = myName;
         document.getElementById('res-student-group').textContent = `Group ${myGroup} • Class 12A1`;
-        document.getElementById('res-points').textContent = `${totals.totalPoints} pts`;
-        document.getElementById('res-score').textContent = `${totals.correctCount}/10`;
-        document.getElementById('res-time').textContent = `${totals.totalTime}s`;
+        document.getElementById('res-points').textContent = stats.totalPoints.toLocaleString();
+        document.getElementById('res-score').textContent = `${stats.score}/${QUIZ_QUESTIONS.length}`;
+        document.getElementById('res-time').textContent = `${stats.totalTime.toFixed(1)}s`;
         return;
       }
 
-      // Trạng thái 'question' hoặc 'reveal'
+      // Đang ở trạng thái 'question' hoặc 'reveal'
       lobbyBox.classList.add('hidden');
       resultBox.classList.add('hidden');
       quizBox.classList.remove('hidden');
 
-      const qIdx = sessionState.qIndex;
-      const q = QUIZ_QUESTIONS[qIdx];
-      const renderKey = `${qIdx}_${sessionState.questionStartedAt}`;
-      const existingAns = myAnswers[String(qIdx)];
+      const qIdx = Math.min(QUIZ_QUESTIONS.length - 1, Math.max(0, sessionState.qIndex));
+      const qObj = QUIZ_QUESTIONS[qIdx];
+      const renderKey = `${sessionState.status}_${qIdx}_${sessionState.questionStartedAt}`;
 
-      const totals = computePlayerTotals(myAnswers);
-      document.getElementById('student-live-pts').textContent = `${totals.totalPoints} pts`;
+      const stats = computePlayerStats(myAnswers);
+      document.getElementById('student-live-pts').textContent = `${stats.totalPoints.toLocaleString()} pts`;
+      document.getElementById('q-category-badge').textContent = qObj.type;
+      document.getElementById('q-current-num').textContent = qIdx + 1;
+      document.getElementById('quiz-progress-bar').style.width = `${((qIdx + 1) / QUIZ_QUESTIONS.length) * 100}%`;
 
-      // Render câu hỏi mới khi giáo viên chuyển câu
       if (localRenderedQKey !== renderKey) {
         localRenderedQKey = renderKey;
-        localQuestionStartPerf = performance.now();
+        document.getElementById('question-text').innerHTML = qObj.question;
 
-        document.getElementById('q-category-badge').textContent = q.type;
-        document.getElementById('q-current-num').textContent = qIdx + 1;
-        document.getElementById('quiz-progress-bar').style.width = `${((qIdx + 1) / QUIZ_QUESTIONS.length) * 100}%`;
-        document.getElementById('question-text').innerHTML = q.question;
-
-        const letters = ["A", "B", "C", "D"];
-        const container = document.getElementById('options-container');
-        container.innerHTML = "";
-        q.options.forEach((optText, idx) => {
-          const btn = document.createElement('button');
-          btn.type = "button";
-          btn.id = `opt-btn-${idx}`;
-          btn.onclick = () => studentChooseOption(idx);
-          btn.className = "option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 border-slate-200 bg-white hover:border-sky-400 hover:bg-sky-50/40 flex items-center gap-3.5";
-          btn.innerHTML = `
-            <span id="opt-letter-${idx}" class="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 font-extrabold text-sm flex items-center justify-center shrink-0">
-              ${letters[idx]}
-            </span>
-            <span class="text-sm sm:text-base font-bold text-slate-800">${optText}</span>
-          `;
-          container.appendChild(btn);
-        });
-
-        if (window.MathJax && MathJax.typesetPromise) {
-          MathJax.typesetPromise([quizBox]);
+        const existingAns = myAnswers[String(qIdx)];
+        if (!existingAns && sessionState.status === 'question') {
+          localQuestionStartPerf = performance.now();
+          startStudentTimer();
+        } else {
+          stopStudentTimer();
+          document.getElementById('live-timer-display').textContent = existingAns ? `${existingAns.timeSec.toFixed(1)}s` : '0.0s';
         }
-      }
 
-      // Cập nhật đồng hồ trên điện thoại
-      if (studentTimerInterval) clearInterval(studentTimerInterval);
-      if (!existingAns && sessionState.status === 'question') {
-        studentTimerInterval = setInterval(() => {
-          const sec = (performance.now() - localQuestionStartPerf) / 1000;
-          document.getElementById('live-timer-display').textContent = `${sec.toFixed(1)}s`;
-        }, 100);
-      } else if (existingAns) {
-        document.getElementById('live-timer-display').textContent = `${existingAns.timeSec.toFixed(1)}s`;
+        renderStudentOptions(qIdx, qObj, existingAns);
+        typesetMath(quizBox);
       }
+    }
 
-      // Cập nhật trạng thái nút chọn & phản hồi
+    function renderStudentOptions(qIdx, qObj, existingAns) {
+      const container = document.getElementById('options-container');
       const waitBanner = document.getElementById('student-wait-banner');
-      const feedbackEl = document.getElementById('instant-feedback');
+      const feedbackBox = document.getElementById('instant-feedback');
+      container.innerHTML = '';
 
-      if (sessionState.status === 'question') {
-        feedbackEl.classList.add('hidden');
-        if (existingAns) {
-          waitBanner.classList.remove('hidden');
-          document.getElementById('locked-time-tag').textContent = `${existingAns.timeSec.toFixed(1)}s`;
-          q.options.forEach((_, idx) => {
-            const btn = document.getElementById(`opt-btn-${idx}`);
-            const badge = document.getElementById(`opt-letter-${idx}`);
-            if (!btn) return;
-            btn.disabled = true;
-            if (idx === existingAns.chosenIndex) {
-              btn.className = "option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 border-sky-600 bg-sky-50 flex items-center gap-3.5";
-              badge.className = "w-8 h-8 rounded-xl bg-sky-600 text-white font-extrabold text-sm flex items-center justify-center shrink-0";
-            } else {
-              btn.className = "option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 border-slate-100 bg-slate-50 opacity-55 flex items-center gap-3.5";
-            }
-          });
-        } else {
-          waitBanner.classList.add('hidden');
-        }
-      } else if (sessionState.status === 'reveal') {
-        waitBanner.classList.add('hidden');
-        feedbackEl.classList.remove('hidden');
+      const letters = ['A', 'B', 'C', 'D'];
+      const isReveal = sessionState.status === 'reveal';
+      const isLocked = Boolean(existingAns) || isReveal;
 
-        q.options.forEach((_, idx) => {
-          const btn = document.getElementById(`opt-btn-${idx}`);
-          const badge = document.getElementById(`opt-letter-${idx}`);
-          if (!btn) return;
-          btn.disabled = true;
+      qObj.options.forEach((optText, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.disabled = isLocked;
 
-          if (idx === q.correctIndex) {
-            btn.className = "option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 border-emerald-500 bg-emerald-50 flex items-center gap-3.5";
-            badge.className = "w-8 h-8 rounded-xl bg-emerald-600 text-white font-extrabold text-sm flex items-center justify-center shrink-0";
-            badge.innerHTML = '<i class="fa-solid fa-check"></i>';
-          } else if (existingAns && idx === existingAns.chosenIndex && !existingAns.isCorrect) {
-            btn.className = "option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 border-rose-500 bg-rose-50 flex items-center gap-3.5";
-            badge.className = "w-8 h-8 rounded-xl bg-rose-600 text-white font-extrabold text-sm flex items-center justify-center shrink-0";
-            badge.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+        let cardStyle = 'border-slate-200 bg-slate-50/70 hover:border-sky-500 hover:bg-sky-50/60';
+        let badgeStyle = 'bg-white border-slate-300 text-slate-700';
+
+        if (isReveal) {
+          if (idx === qObj.correctIndex) {
+            cardStyle = 'border-emerald-500 bg-emerald-50 text-emerald-950';
+            badgeStyle = 'bg-emerald-600 border-emerald-600 text-white';
+          } else if (existingAns && idx === existingAns.chosenIndex) {
+            cardStyle = 'border-rose-500 bg-rose-50 text-rose-950';
+            badgeStyle = 'bg-rose-600 border-rose-600 text-white';
           } else {
-            btn.className = "option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 border-slate-100 bg-slate-50 opacity-60 flex items-center gap-3.5";
+            cardStyle = 'border-slate-200 bg-slate-50 opacity-55';
           }
-        });
-
-        if (existingAns && existingAns.isCorrect) {
-          feedbackEl.className = "p-3.5 rounded-2xl text-xs sm:text-sm font-semibold leading-relaxed bg-emerald-50 border border-emerald-200 text-emerald-900";
-          feedbackEl.innerHTML = `<b class="text-emerald-700"><i class="fa-solid fa-circle-check mr-1"></i>Correct! (+${existingAns.points} pts in ${existingAns.timeSec}s)</b><br/>${q.explanation}`;
+        } else if (existingAns && idx === existingAns.chosenIndex) {
+          cardStyle = 'border-sky-600 bg-sky-50 text-sky-950 ring-2 ring-sky-500/30';
+          badgeStyle = 'bg-sky-600 border-sky-600 text-white';
         } else if (existingAns) {
-          feedbackEl.className = "p-3.5 rounded-2xl text-xs sm:text-sm font-semibold leading-relaxed bg-rose-50 border border-rose-200 text-rose-900";
-          feedbackEl.innerHTML = `<b class="text-rose-700"><i class="fa-solid fa-circle-xmark mr-1"></i>Incorrect (0 pts).</b><br/>${q.explanation}`;
-        } else {
-          feedbackEl.className = "p-3.5 rounded-2xl text-xs sm:text-sm font-semibold leading-relaxed bg-amber-50 border border-amber-200 text-amber-900";
-          feedbackEl.innerHTML = `<b class="text-amber-700"><i class="fa-solid fa-clock mr-1"></i>Time's up! No answer submitted (0 pts).</b><br/>${q.explanation}`;
+          cardStyle = 'border-slate-200 bg-slate-50 opacity-60';
         }
 
-        if (window.MathJax && MathJax.typesetPromise) {
-          MathJax.typesetPromise([feedbackEl]);
+        btn.className = `option-card w-full text-left p-3.5 sm:p-4 rounded-2xl border-2 flex items-center gap-3.5 ${cardStyle}`;
+        btn.innerHTML = `
+          <span class="w-8 h-8 rounded-xl border flex items-center justify-center font-extrabold text-sm shrink-0 ${badgeStyle}">
+            ${letters[idx]}
+          </span>
+          <span class="font-semibold text-sm sm:text-base flex-1">${optText}</span>
+        `;
+        btn.onclick = () => studentChooseOption(idx);
+        container.appendChild(btn);
+      });
+
+      if (!isReveal && existingAns) {
+        waitBanner.classList.remove('hidden');
+        document.getElementById('locked-time-tag').textContent = `${existingAns.timeSec.toFixed(1)}s`;
+        feedbackBox.classList.add('hidden');
+      } else if (isReveal) {
+        waitBanner.classList.add('hidden');
+        feedbackBox.classList.remove('hidden');
+        if (existingAns && existingAns.isCorrect) {
+          feedbackBox.className = "p-3.5 rounded-2xl text-xs sm:text-sm font-semibold leading-relaxed bg-emerald-50 border border-emerald-300 text-emerald-900";
+          feedbackBox.innerHTML = `<i class="fa-solid fa-circle-check text-emerald-600 mr-1.5"></i><b>Correct (+${existingAns.points} pts in ${existingAns.timeSec.toFixed(1)}s)!</b> ${qObj.explanation}`;
+        } else if (existingAns) {
+          feedbackBox.className = "p-3.5 rounded-2xl text-xs sm:text-sm font-semibold leading-relaxed bg-rose-50 border border-rose-300 text-rose-900";
+          feedbackBox.innerHTML = `<i class="fa-solid fa-circle-xmark text-rose-600 mr-1.5"></i><b>Incorrect (0 pts).</b> ${qObj.explanation}`;
+        } else {
+          feedbackBox.className = "p-3.5 rounded-2xl text-xs sm:text-sm font-semibold leading-relaxed bg-amber-50 border border-amber-300 text-amber-900";
+          feedbackBox.innerHTML = `<i class="fa-solid fa-clock text-amber-600 mr-1.5"></i><b>Time's up!</b> ${qObj.explanation}`;
         }
+      } else {
+        waitBanner.classList.add('hidden');
+        feedbackBox.classList.add('hidden');
       }
     }
 
@@ -1113,35 +1183,302 @@
       const qIdx = sessionState.qIndex;
       if (myAnswers[String(qIdx)]) return; // Đã khóa đáp án
 
+      playLockClickSFX();
       const elapsedSec = Math.max(0.2, Number(((performance.now() - localQuestionStartPerf) / 1000).toFixed(1)));
-      const q = QUIZ_QUESTIONS[qIdx];
-      const isCorrect = chosenIdx === q.correctIndex;
-      const pts = calculateQuestionPoints(isCorrect, elapsedSec);
+      stopStudentTimer();
+      document.getElementById('live-timer-display').textContent = `${elapsedSec.toFixed(1)}s`;
+
+      const qObj = QUIZ_QUESTIONS[qIdx];
+      const isCorrect = (chosenIdx === qObj.correctIndex);
+      // Tính điểm kết hợp độ chính xác + tốc độ (500..1000 điểm cho câu đúng)
+      const speedBonus = isCorrect ? Math.max(0, Math.round(500 * Math.max(0, 1 - elapsedSec / 25))) : 0;
+      const points = isCorrect ? (500 + speedBonus) : 0;
 
       myAnswers[String(qIdx)] = {
         chosenIndex: chosenIdx,
         isCorrect: isCorrect,
         timeSec: elapsedSec,
-        points: pts
+        points: points
       };
 
-      await pushMyPlayerStateToCloud();
+      const stats = computePlayerStats(myAnswers);
+      const updatedPlayer = {
+        id: myPlayerId,
+        name: myName,
+        group: myGroup,
+        answers: myAnswers,
+        totalPoints: stats.totalPoints,
+        score: stats.score,
+        totalTime: stats.totalTime
+      };
+
+      playersMap.set(myPlayerId, updatedPlayer);
+      localRenderedQKey = ""; // Ép vẽ lại trạng thái đã khóa đáp án trên điện thoại
+      syncAllViews();
+
+      if (db && currentUser) {
+        try {
+          const pRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_players', myPlayerId);
+          await setDoc(pRef, updatedPlayer, { merge: true });
+        } catch (err) {
+          console.error("Failed to sync answer:", err);
+        }
+      }
+    }
+
+    function computePlayerStats(answersObj) {
+      let totalPoints = 0;
+      let score = 0;
+      let totalTime = 0;
+      if (answersObj) {
+        Object.values(answersObj).forEach(ans => {
+          totalPoints += Number(ans.points || 0);
+          if (ans.isCorrect) score += 1;
+          totalTime += Number(ans.timeSec || 0);
+        });
+      }
+      return { totalPoints, score, totalTime: Number(totalTime.toFixed(1)) };
+    }
+
+    function startStudentTimer() {
+      stopStudentTimer();
+      studentTimerInterval = setInterval(() => {
+        const elapsed = (performance.now() - localQuestionStartPerf) / 1000;
+        document.getElementById('live-timer-display').textContent = `${elapsed.toFixed(1)}s`;
+      }, 100);
+    }
+
+    function stopStudentTimer() {
+      if (studentTimerInterval) {
+        clearInterval(studentTimerInterval);
+        studentTimerInterval = null;
+      }
     }
 
     // =========================================================================
-    // 5. ĐIỀU KHIỂN MÀN HÌNH TV CỦA GIÁO VIÊN (LOBBY -> QUESTION -> REVEAL -> FINAL)
+    // LOGIC MÀN CHIẾU TIVI GIÁO VIÊN (TV PRESENTER & BẢNG TỔNG KẾT CHI TIẾT)
     // =========================================================================
-    let lastTvRenderKey = "";
+    let lastTvRenderedKey = "";
+
+    function syncTeacherTvScreen() {
+      const lobbyPanel = document.getElementById('tv-lobby-panel');
+      const questionPanel = document.getElementById('tv-question-panel');
+      const finalPanel = document.getElementById('tv-final-panel');
+      const phaseBadge = document.getElementById('tv-phase-badge');
+
+      const allPlayers = Array.from(playersMap.values());
+
+      if (sessionState.status === 'lobby') {
+        lobbyPanel.classList.remove('hidden');
+        questionPanel.classList.add('hidden');
+        finalPanel.classList.add('hidden');
+        phaseBadge.textContent = `TV Live Presenter Mode • Lobby (${allPlayers.length} joined)`;
+        stopTvTimer();
+
+        document.getElementById('lobby-player-count').textContent = allPlayers.length;
+        const grid = document.getElementById('lobby-players-grid');
+        if (allPlayers.length === 0) {
+          grid.innerHTML = '<span class="text-xs text-slate-400 italic">Waiting for students to enter their names...</span>';
+        } else {
+          grid.innerHTML = allPlayers.map(p => `
+            <span class="px-3 py-1.5 rounded-xl bg-white border border-sky-200 text-slate-800 font-bold text-xs sm:text-sm shadow-2xs flex items-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+              <span>${escapeHtml(p.name)}</span>
+              <span class="text-[10px] font-extrabold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded">G${p.group}</span>
+            </span>
+          `).join('');
+        }
+        return;
+      }
+
+      if (sessionState.status === 'finished') {
+        lobbyPanel.classList.add('hidden');
+        questionPanel.classList.add('hidden');
+        finalPanel.classList.remove('hidden');
+        phaseBadge.textContent = "TV Live Presenter Mode • Final Results";
+        stopTvTimer();
+        renderFinalPodiumAndMatrix(allPlayers);
+        return;
+      }
+
+      // Đang ở trạng thái 'question' hoặc 'reveal' trên TV
+      lobbyPanel.classList.add('hidden');
+      finalPanel.classList.add('hidden');
+      questionPanel.classList.remove('hidden');
+
+      const qIdx = Math.min(QUIZ_QUESTIONS.length - 1, Math.max(0, sessionState.qIndex));
+      const qObj = QUIZ_QUESTIONS[qIdx];
+      const isReveal = sessionState.status === 'reveal';
+      phaseBadge.textContent = isReveal
+        ? `TV Live Question ${qIdx + 1} / 10 • Answer Revealed`
+        : `TV Live Question ${qIdx + 1} / 10 • In Progress`;
+
+      document.getElementById('tv-q-number-badge').textContent = `Question ${qIdx + 1} / 10`;
+      document.getElementById('tv-q-type-badge').textContent = qObj.type;
+
+      // Đếm số học sinh đã chọn xong câu hiện tại
+      let answeredCount = 0;
+      const optionCounts = [0, 0, 0, 0];
+      allPlayers.forEach(p => {
+        const ans = p.answers && p.answers[String(qIdx)];
+        if (ans !== undefined && ans !== null) {
+          answeredCount++;
+          if (ans.chosenIndex >= 0 && ans.chosenIndex <= 3) {
+            optionCounts[ans.chosenIndex]++;
+          }
+        }
+      });
+
+      const totalPlayers = allPlayers.length;
+      document.getElementById('tv-answered-counter').textContent = `${answeredCount} / ${totalPlayers}`;
+      const pct = totalPlayers > 0 ? Math.round((answeredCount / totalPlayers) * 100) : 0;
+      document.getElementById('tv-status-summary').textContent = `${answeredCount}/${totalPlayers} answered (${pct}%)`;
+
+      const alertEl = document.getElementById('tv-all-done-alert');
+      if (isReveal) {
+        alertEl.innerHTML = `<span class="text-emerald-400"><i class="fa-solid fa-check-double mr-1.5"></i>Answer revealed! Click <b>${qIdx < QUIZ_QUESTIONS.length - 1 ? 'Next Question' : 'Show Final Ranking'}</b> when ready.</span>`;
+      } else if (totalPlayers > 0 && answeredCount >= totalPlayers) {
+        alertEl.innerHTML = `<span class="text-emerald-400 animate-pulse"><i class="fa-solid fa-circle-check mr-1.5"></i>All ${totalPlayers} students have locked in! Ready to Reveal Answer!</span>`;
+      } else {
+        alertEl.innerHTML = `<i class="fa-solid fa-circle-info text-sky-400 mr-1.5"></i>Waiting for students (${answeredCount}/${totalPlayers} submitted)...`;
+      }
+
+      // Render câu hỏi & 4 phương án trên TV
+      const tvKey = `${sessionState.status}_${qIdx}_${answeredCount}_${totalPlayers}`;
+      if (lastTvRenderedKey !== tvKey) {
+        lastTvRenderedKey = tvKey;
+        document.getElementById('tv-question-text').innerHTML = qObj.question;
+
+        const letters = ['A', 'B', 'C', 'D'];
+        const tvGrid = document.getElementById('tv-options-grid');
+        tvGrid.innerHTML = qObj.options.map((opt, idx) => {
+          let boxCls = "bg-slate-800 border-slate-700 text-white";
+          let badgeCls = "bg-sky-600 text-white";
+          let countBadge = "";
+
+          if (isReveal) {
+            const count = optionCounts[idx];
+            countBadge = `<span class="ml-auto px-2.5 py-1 rounded-lg bg-black/30 math-font text-xs sm:text-sm font-extrabold">${count} HS</span>`;
+            if (idx === qObj.correctIndex) {
+              boxCls = "bg-emerald-600/90 border-emerald-400 text-white ring-2 ring-emerald-300";
+              badgeCls = "bg-white text-emerald-800";
+            } else {
+              boxCls = "bg-slate-800/50 border-slate-700/60 text-slate-400";
+              badgeCls = "bg-slate-700 text-slate-400";
+            }
+          }
+
+          return `
+            <div class="p-4 sm:p-5 rounded-2xl border-2 flex items-center gap-3.5 transition ${boxCls}">
+              <span class="w-10 h-10 rounded-xl flex items-center justify-center font-extrabold text-base sm:text-lg shrink-0 ${badgeCls}">
+                ${letters[idx]}
+              </span>
+              <span class="font-bold text-base sm:text-xl leading-snug">${opt}</span>
+              ${countBadge}
+            </div>
+          `;
+        }).join('');
+
+        const expBox = document.getElementById('tv-explanation-box');
+        if (isReveal) {
+          expBox.classList.remove('hidden');
+          expBox.innerHTML = `<i class="fa-solid fa-lightbulb text-amber-400 mr-2"></i><b>Explanation:</b> ${qObj.explanation}`;
+        } else {
+          expBox.classList.add('hidden');
+        }
+
+        typesetMath(questionPanel);
+      }
+
+      // Nút điều khiển của Giáo viên
+      const btnReveal = document.getElementById('btn-tv-reveal');
+      const btnNextText = document.getElementById('btn-tv-next-text');
+      btnReveal.disabled = isReveal;
+      btnReveal.className = isReveal
+        ? "px-5 py-3 rounded-2xl bg-slate-700 text-slate-400 font-extrabold text-sm sm:text-base cursor-not-allowed flex items-center gap-2"
+        : "px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm sm:text-base shadow-lg transition flex items-center gap-2";
+
+      btnNextText.textContent = (qIdx < QUIZ_QUESTIONS.length - 1) ? "Next Question" : "Finish & Show Ranking";
+
+      // Pills trạng thái từng học sinh
+      const pillsBox = document.getElementById('tv-student-pills-container');
+      if (allPlayers.length === 0) {
+        pillsBox.innerHTML = '<span class="text-xs text-slate-400 italic">No students connected yet.</span>';
+      } else {
+        pillsBox.innerHTML = allPlayers.map(p => {
+          const ans = p.answers && p.answers[String(qIdx)];
+          const done = Boolean(ans);
+          let pillCls = done
+            ? "bg-emerald-100 border-emerald-300 text-emerald-900"
+            : "bg-slate-100 border-slate-200 text-slate-500";
+          if (isReveal && done) {
+            pillCls = ans.isCorrect
+              ? "bg-emerald-600 border-emerald-600 text-white"
+              : "bg-rose-500 border-rose-500 text-white";
+          }
+          return `
+            <span class="px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1 ${pillCls}">
+              <i class="fa-solid ${done ? 'fa-check' : 'fa-ellipsis'} text-[10px]"></i>
+              <span>${escapeHtml(p.name)}</span>
+            </span>
+          `;
+        }).join('');
+      }
+
+      if (!isReveal) {
+        startTvTimer();
+      } else {
+        stopTvTimer();
+      }
+    }
+
+    function startTvTimer() {
+      if (tvTimerInterval) return;
+      tvTimerInterval = setInterval(() => {
+        const elapsed = Math.max(0, (Date.now() - sessionState.questionStartedAt) / 1000);
+        document.getElementById('tv-question-timer').textContent = `${elapsed.toFixed(1)}s`;
+      }, 100);
+    }
+
+    function stopTvTimer() {
+      if (tvTimerInterval) {
+        clearInterval(tvTimerInterval);
+        tvTimerInterval = null;
+      }
+    }
+
+    // =========================================================================
+    // ĐIỀU KHIỂN CHUYỂN CÂU CỦA GIÁO VIÊN TRÊN MÀN CHIẾU TV
+    // =========================================================================
+    async function pushSessionStateToCloud(newState) {
+      sessionState = { ...sessionState, ...newState };
+      lastTvRenderedKey = "";
+      localRenderedQKey = "";
+      syncAllViews();
+
+      if (db && currentUser) {
+        try {
+          const sessionDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'live_session', 'state');
+          await setDoc(sessionDocRef, sessionState);
+        } catch (err) {
+          console.error("Failed to update session state:", err);
+        }
+      }
+    }
 
     window.teacherStartQuestion = async function(index) {
+      ensureAudioCtx();
       await pushSessionStateToCloud({
         status: 'question',
         qIndex: index,
         questionStartedAt: Date.now()
       });
+      startQuizBattleBGM();
     };
 
     window.teacherRevealAnswer = async function() {
+      stopQuizBattleBGM();
+      playRevealChimeSFX();
       await pushSessionStateToCloud({
         status: 'reveal'
       });
@@ -1156,6 +1493,8 @@
       if (sessionState.qIndex < QUIZ_QUESTIONS.length - 1) {
         await teacherStartQuestion(sessionState.qIndex + 1);
       } else {
+        stopQuizBattleBGM();
+        playVictoryFanfareSFX();
         await pushSessionStateToCloud({
           status: 'finished'
         });
@@ -1163,355 +1502,197 @@
     };
 
     window.resetLiveGame = async function() {
+      stopQuizBattleBGM();
       playersMap.clear();
       myPlayerId = null;
       myAnswers = {};
-      lastTvRenderKey = "";
       localRenderedQKey = "";
+      lastTvRenderedKey = "";
 
       if (db && currentUser) {
         try {
-          const playersColRef = collection(db, 'artifacts', appId, 'public', 'data', 'live_players');
-          const snap = await getDocs(playersColRef);
-          const delPromises = [];
-          snap.forEach((d) => delPromises.push(deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'live_players', d.id))));
-          await Promise.all(delPromises);
-        } catch (e) {}
+          const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'live_players');
+          const snap = await getDocs(colRef);
+          const deletions = [];
+          snap.forEach((d) => deletions.push(deleteDoc(d.ref)));
+          await Promise.all(deletions);
+        } catch (err) {
+          console.error("Clear players error:", err);
+        }
       }
 
       await pushSessionStateToCloud({
         status: 'lobby',
         qIndex: 0,
-        questionStartedAt: 0
+        questionStartedAt: Date.now()
       });
-      showToast("Started a fresh live lobby!");
+      showToast("New game started! Lobby is ready.");
     };
 
-    function syncTeacherTvView() {
-      const playersList = Array.from(playersMap.values());
-      document.getElementById('live-count-badge').textContent = playersList.length;
-
-      const lobbyPanel = document.getElementById('tv-lobby-panel');
-      const questionPanel = document.getElementById('tv-question-panel');
-      const finalPanel = document.getElementById('tv-final-panel');
-      const phaseBadge = document.getElementById('tv-phase-badge');
-
-      // 1. MÀN HÌNH LOBBY TRÊN TIVI
-      if (sessionState.status === 'lobby') {
-        phaseBadge.textContent = "TV Live Presenter Mode • Waiting Room";
-        lobbyPanel.classList.remove('hidden');
-        questionPanel.classList.add('hidden');
-        finalPanel.classList.add('hidden');
-        if (tvTimerInterval) clearInterval(tvTimerInterval);
-
-        const shareUrl = buildShareableQuizUrl();
-        document.getElementById('tv-lobby-qr').src = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(shareUrl)}`;
-        document.getElementById('lobby-player-count').textContent = playersList.length;
-
-        const grid = document.getElementById('lobby-players-grid');
-        if (playersList.length === 0) {
-          grid.innerHTML = '<span class="text-xs text-slate-400 italic">Waiting for students to scan QR code and enter their names...</span>';
-        } else {
-          grid.innerHTML = playersList.map(p => `
-            <span class="px-3 py-1.5 rounded-xl bg-white border border-sky-200 shadow-sm text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
-              <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
-              ${escapeHtml(p.name)} <span class="text-[10px] font-bold text-sky-600">(G${p.group})</span>
-            </span>
-          `).join('');
-        }
-        return;
-      }
-
-      // 2. MÀN HÌNH TỔNG KẾT CUỐI TRẬN TRÊN TIVI
-      if (sessionState.status === 'finished') {
-        phaseBadge.textContent = "TV Live Presenter Mode • Final Results";
-        lobbyPanel.classList.add('hidden');
-        questionPanel.classList.add('hidden');
-        finalPanel.classList.remove('hidden');
-        if (tvTimerInterval) clearInterval(tvTimerInterval);
-
-        renderFinalResultsOnTv();
-        return;
-      }
-
-      // 3. MÀN HÌNH CÂU HỎI TRỰC TIẾP TRÊN TIVI ('question' hoặc 'reveal')
-      phaseBadge.textContent = sessionState.status === 'question'
-        ? `TV Live Question ${sessionState.qIndex + 1} / 10 • In Progress`
-        : `TV Live Question ${sessionState.qIndex + 1} / 10 • Answer Revealed`;
-
-      lobbyPanel.classList.add('hidden');
-      finalPanel.classList.add('hidden');
-      questionPanel.classList.remove('hidden');
-
-      const qIdx = sessionState.qIndex;
-      const q = QUIZ_QUESTIONS[qIdx];
-      const tvKey = `${qIdx}_${sessionState.status}_${sessionState.questionStartedAt}`;
-
-      // Đếm số học sinh đã chọn đáp án cho câu hiện tại
-      let answeredCount = 0;
-      const optionCounts = [0, 0, 0, 0];
-      playersList.forEach((p) => {
-        const ans = p.answers && p.answers[String(qIdx)];
-        if (ans) {
-          answeredCount++;
-          if (ans.chosenIndex >= 0 && ans.chosenIndex <= 3) {
-            optionCounts[ans.chosenIndex]++;
-          }
-        }
+    // =========================================================================
+    // RENDER BẢNG TỔNG KẾT CUỐI TRẬN (TOP 3 PODIUM + MA TRẬN ĐÚNG/SAI Q1–Q10)
+    // =========================================================================
+    function renderFinalPodiumAndMatrix(allPlayers) {
+      const sorted = [...allPlayers].map(p => {
+        const st = computePlayerStats(p.answers);
+        return { ...p, totalPoints: st.totalPoints, score: st.score, totalTime: st.totalTime };
+      }).sort((a, b) => {
+        if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
+        if (b.score !== a.score) return b.score - a.score;
+        return a.totalTime - b.totalTime;
       });
 
-      document.getElementById('tv-answered-counter').textContent = `${answeredCount} / ${playersList.length}`;
-      const pctDone = playersList.length > 0 ? Math.round((answeredCount / playersList.length) * 100) : 0;
-      document.getElementById('tv-status-summary').textContent = `${answeredCount}/${playersList.length} answered (${pctDone}%)`;
+      const podiumBox = document.getElementById('podium-container');
+      const medals = [
+        { rank: '1st', title: 'CHAMPION', border: 'border-amber-400 bg-amber-400/15', icon: 'fa-crown text-amber-400' },
+        { rank: '2nd', title: 'RUNNER-UP', border: 'border-slate-300 bg-white/10', icon: 'fa-medal text-slate-300' },
+        { rank: '3rd', title: 'BRONZE', border: 'border-orange-400 bg-orange-400/10', icon: 'fa-award text-orange-400' }
+      ];
 
-      const alertEl = document.getElementById('tv-all-done-alert');
-      if (sessionState.status === 'question') {
-        if (playersList.length > 0 && answeredCount === playersList.length) {
-          alertEl.innerHTML = `<span class="text-emerald-400 font-extrabold"><i class="fa-solid fa-circle-check mr-1.5"></i>All ${playersList.length} students have answered! Click "Reveal Answer" now.</span>`;
-        } else {
-          alertEl.innerHTML = `<i class="fa-solid fa-hourglass-half text-sky-400 mr-1.5"></i>Waiting for students to submit (${answeredCount}/${playersList.length})...`;
-        }
-      } else {
-        alertEl.innerHTML = `<span class="text-amber-300 font-extrabold"><i class="fa-solid fa-award mr-1.5"></i>Answer revealed! Click "${qIdx === 9 ? 'Show Final Results' : 'Next Question'}" when ready.</span>`;
-      }
-
-      // Cập nhật thanh pills trạng thái từng học sinh
-      const pillsContainer = document.getElementById('tv-student-pills-container');
-      pillsContainer.innerHTML = playersList.map((p) => {
-        const ans = p.answers && p.answers[String(qIdx)];
-        if (sessionState.status === 'reveal') {
-          if (ans && ans.isCorrect) {
-            return `<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold"><i class="fa-solid fa-check text-emerald-600 mr-1"></i>${escapeHtml(p.name)} (${ans.timeSec}s)</span>`;
-          } else if (ans) {
-            return `<span class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-900 border border-rose-300 text-[11px] font-bold"><i class="fa-solid fa-xmark text-rose-600 mr-1"></i>${escapeHtml(p.name)}</span>`;
-          }
-          return `<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 text-[11px]">${escapeHtml(p.name)} (No ans)</span>`;
-        }
-        // Đang trong lúc làm bài
-        if (ans) {
-          return `<span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold shadow-sm"><i class="fa-solid fa-check mr-1"></i>${escapeHtml(p.name)}</span>`;
-        }
-        return `<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11px] font-medium">${escapeHtml(p.name)}...</span>`;
-      }).join('');
-
-      // Đồng hồ đếm trên TV
-      if (tvTimerInterval) clearInterval(tvTimerInterval);
-      if (sessionState.status === 'question' && sessionState.questionStartedAt > 0) {
-        tvTimerInterval = setInterval(() => {
-          const sec = Math.max(0, (Date.now() - sessionState.questionStartedAt) / 1000);
-          document.getElementById('tv-question-timer').textContent = `${sec.toFixed(1)}s`;
-        }, 100);
-      }
-
-      // Render câu hỏi & 4 đáp án trên TV
-      if (lastTvRenderKey !== tvKey) {
-        lastTvRenderKey = tvKey;
-        document.getElementById('tv-q-number-badge').textContent = `Question ${qIdx + 1} / 10`;
-        document.getElementById('tv-q-type-badge').textContent = q.type;
-        document.getElementById('tv-question-text').innerHTML = q.question;
-
-        const revealBtn = document.getElementById('btn-tv-reveal');
-        const nextBtnText = document.getElementById('btn-tv-next-text');
-        const expBox = document.getElementById('tv-explanation-box');
-
-        if (sessionState.status === 'question') {
-          revealBtn.classList.remove('hidden');
-          nextBtnText.textContent = "Reveal & Next";
-          expBox.classList.add('hidden');
-        } else {
-          revealBtn.classList.add('hidden');
-          nextBtnText.textContent = qIdx === QUIZ_QUESTIONS.length - 1 ? "Show Final Results" : "Next Question";
-          expBox.classList.remove('hidden');
-          expBox.innerHTML = `<i class="fa-solid fa-lightbulb text-amber-400 mr-2"></i><b>Explanation:</b> ${q.explanation}`;
-        }
-
-        const letters = ["A", "B", "C", "D"];
-        const colors = [
-          "bg-sky-600",
-          "bg-indigo-600",
-          "bg-amber-600",
-          "bg-purple-600"
-        ];
-        const optGrid = document.getElementById('tv-options-grid');
-        optGrid.innerHTML = q.options.map((optText, idx) => {
-          let cardStyle = "bg-slate-800 border-slate-700 text-white";
-          let badgeStyle = `${colors[idx]} text-white`;
-          let statBadge = "";
-
-          if (sessionState.status === 'reveal') {
-            const countChoice = optionCounts[idx];
-            statBadge = `<span class="ml-auto px-2.5 py-1 rounded-lg bg-black/30 math-font text-xs font-extrabold">${countChoice} HS</span>`;
-            if (idx === q.correctIndex) {
-              cardStyle = "bg-emerald-900/90 border-emerald-400 text-white ring-2 ring-emerald-400";
-              badgeStyle = "bg-emerald-500 text-slate-950";
-            } else {
-              cardStyle = "bg-slate-800/40 border-slate-800 text-slate-400 opacity-60";
-            }
-          }
-
+      podiumBox.innerHTML = [0, 1, 2].map(idx => {
+        const p = sorted[idx];
+        const m = medals[idx];
+        if (!p) {
           return `
-            <div class="p-4 sm:p-5 rounded-2xl border-2 ${cardStyle} flex items-center gap-4 transition">
-              <span class="w-10 h-10 rounded-xl ${badgeStyle} font-extrabold text-lg flex items-center justify-center shrink-0">
-                ${letters[idx]}
-              </span>
-              <span class="text-base sm:text-xl font-bold leading-snug">${optText}</span>
-              ${statBadge}
+            <div class="rounded-2xl border border-slate-700 bg-slate-800/50 p-5 text-center opacity-50">
+              <i class="fa-solid ${m.icon} text-2xl mb-1"></i>
+              <div class="text-xs font-extrabold uppercase text-slate-400">${m.rank} • ${m.title}</div>
+              <div class="text-sm font-bold text-slate-500 mt-2">---</div>
             </div>
           `;
-        }).join('');
-
-        if (window.MathJax && MathJax.typesetPromise) {
-          MathJax.typesetPromise([questionPanel]);
         }
-      }
-    }
+        return `
+          <div class="rounded-2xl border-2 ${m.border} p-5 text-center space-y-1.5">
+            <i class="fa-solid ${m.icon} text-3xl"></i>
+            <div class="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">${m.rank} • ${m.title}</div>
+            <div class="text-lg sm:text-xl font-extrabold text-white truncate">${escapeHtml(p.name)}</div>
+            <div class="text-xs font-bold text-slate-300">Group ${p.group}</div>
+            <div class="pt-1 flex items-center justify-center gap-2">
+              <span class="math-font px-2.5 py-1 rounded-lg bg-sky-500 text-white font-extrabold text-sm">${p.totalPoints.toLocaleString()} pts</span>
+              <span class="math-font px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 font-bold text-xs">${p.score}/10 (${p.totalTime.toFixed(1)}s)</span>
+            </div>
+          </div>
+        `;
+      }).join('');
 
-    function renderFinalResultsOnTv() {
-      const sorted = getSortedPlayers();
-      const podiumEl = document.getElementById('podium-container');
       const tbody = document.getElementById('leaderboard-tbody');
-
       if (sorted.length === 0) {
-        podiumEl.innerHTML = '<p class="col-span-3 text-center text-slate-400 text-sm">No student data recorded.</p>';
-        tbody.innerHTML = '<tr><td colspan="16" class="py-8 text-center text-slate-400">No submissions.</td></tr>';
+        tbody.innerHTML = `<tr><td colspan="16" class="py-8 text-center text-slate-400 font-semibold">No student results recorded yet.</td></tr>`;
         return;
       }
 
-      // Render Top 3 Podium
-      const top3 = sorted.slice(0, 3);
-      const medals = [
-        { title: "1st Place • Champion", bg: "bg-amber-400/20 border-amber-400", icon: "fa-crown text-amber-400" },
-        { title: "2nd Place • Runner-up", bg: "bg-slate-400/20 border-slate-300", icon: "fa-medal text-slate-300" },
-        { title: "3rd Place • Bronze", bg: "bg-orange-400/20 border-orange-400", icon: "fa-award text-orange-400" }
-      ];
-      podiumEl.innerHTML = top3.map((st, idx) => `
-        <div class="p-5 rounded-2xl border-2 ${medals[idx].bg} text-center space-y-1.5">
-          <i class="fa-solid ${medals[idx].icon} text-2xl"></i>
-          <div class="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">${medals[idx].title}</div>
-          <div class="text-lg sm:text-xl font-extrabold text-white truncate">${escapeHtml(st.name)}</div>
-          <div class="text-xs font-bold text-sky-300">Group ${st.group} • ${st.correctCount}/10 Correct</div>
-          <div class="pt-1 flex items-center justify-center gap-3 math-font text-sm font-extrabold">
-            <span class="text-amber-300">${st.totalPoints} pts</span>
-            <span class="text-slate-400">•</span>
-            <span class="text-emerald-300">${st.totalTime}s</span>
-          </div>
-        </div>
-      `).join('');
-
-      // Render Ma trận kết quả tất cả học sinh (Đúng ✓ / Sai ✗ từng câu)
-      tbody.innerHTML = sorted.map((st, idx) => {
-        const rank = idx + 1;
+      tbody.innerHTML = sorted.map((p, index) => {
+        const rank = index + 1;
         const qCells = QUIZ_QUESTIONS.map((_, qIdx) => {
-          const ans = st.answers && st.answers[String(qIdx)];
+          const ans = p.answers && p.answers[String(qIdx)];
           if (!ans) {
-            return `<td class="py-2.5 px-1.5 text-center"><span class="inline-block w-6 h-6 leading-6 rounded bg-slate-100 text-slate-400 font-bold">-</span></td>`;
+            return `<td class="py-2.5 px-1 text-center text-slate-300 font-bold">–</td>`;
           }
-          if (ans.isCorrect) {
-            return `<td class="py-2.5 px-1.5 text-center" title="Correct in ${ans.timeSec}s (+${ans.points} pts)"><span class="inline-block w-6 h-6 leading-6 rounded bg-emerald-100 text-emerald-700 font-extrabold">✓</span></td>`;
-          }
-          return `<td class="py-2.5 px-1.5 text-center" title="Wrong (${ans.timeSec}s)"><span class="inline-block w-6 h-6 leading-6 rounded bg-rose-100 text-rose-700 font-extrabold">✗</span></td>`;
+          return ans.isCorrect
+            ? `<td class="py-2.5 px-1 text-center"><span class="inline-flex w-5 h-5 rounded-md bg-emerald-100 text-emerald-700 items-center justify-center font-extrabold text-[11px]">✓</span></td>`
+            : `<td class="py-2.5 px-1 text-center"><span class="inline-flex w-5 h-5 rounded-md bg-rose-100 text-rose-700 items-center justify-center font-extrabold text-[11px]">✗</span></td>`;
         }).join('');
 
         return `
           <tr class="${rank <= 3 ? 'bg-amber-50/40' : 'hover:bg-slate-50'}">
-            <td class="py-2.5 px-3 math-font font-extrabold text-slate-700">#${rank}</td>
-            <td class="py-2.5 px-3 font-extrabold text-slate-900 whitespace-nowrap">${escapeHtml(st.name)}</td>
-            <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-bold text-[11px]">G${st.group}</span></td>
-            <td class="py-2.5 px-3 text-center math-font font-extrabold text-sky-700">${st.totalPoints}</td>
-            <td class="py-2.5 px-3 text-center math-font font-bold text-emerald-700">${st.correctCount}/10</td>
-            <td class="py-2.5 px-3 text-right math-font font-bold text-amber-700">${st.totalTime.toFixed(1)}s</td>
+            <td class="py-2.5 px-3 font-extrabold text-slate-700">#${rank}</td>
+            <td class="py-2.5 px-3 font-extrabold text-slate-900 whitespace-nowrap">${escapeHtml(p.name)}</td>
+            <td class="py-2.5 px-3"><span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-bold text-xs">G${p.group}</span></td>
+            <td class="py-2.5 px-3 text-center math-font font-extrabold text-sky-600">${p.totalPoints.toLocaleString()}</td>
+            <td class="py-2.5 px-3 text-center math-font font-extrabold text-emerald-700">${p.score}/10</td>
+            <td class="py-2.5 px-3 text-right math-font font-bold text-amber-700">${p.totalTime.toFixed(1)}s</td>
             ${qCells}
           </tr>
         `;
       }).join('');
     }
 
-    function syncAllViews() {
-      syncStudentView();
-      syncTeacherTvView();
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
     }
 
-    // Chế độ mô phỏng nhanh để giáo viên thử nghiệm trước khi lên lớp
-    window.simulateLiveLobbyAndDemo = async function() {
-      const demoNames = [
-        { name: "Tran Gia Bao", group: 2 },
-        { name: "Le Ngoc Khanh Vy", group: 1 },
-        { name: "Pham Hoang Nam", group: 4 },
-        { name: "Nguyen Minh Anh", group: 3 }
-      ];
-      demoNames.forEach((st, idx) => {
-        const pid = `demo_p_${idx + 1}`;
-        const fakeAns = {};
-        QUIZ_QUESTIONS.forEach((q, qIdx) => {
-          const isOk = (idx + qIdx) % 4 !== 0;
-          const t = Number((2.5 + ((idx * 3 + qIdx) % 7) * 0.8).toFixed(1));
-          fakeAns[String(qIdx)] = {
-            chosenIndex: isOk ? q.correctIndex : (q.correctIndex + 1) % 4,
-            isCorrect: isOk,
-            timeSec: t,
-            points: calculateQuestionPoints(isOk, t)
-          };
-        });
-        const totals = computePlayerTotals(fakeAns);
-        playersMap.set(pid, {
-          id: pid,
-          name: st.name,
-          group: st.group,
-          answers: fakeAns,
-          ...totals
-        });
-      });
-      syncAllViews();
-      showToast("Added 4 simulated students! Click 'Start Question 1 Now' to test.");
-    };
-
+    // =========================================================================
+    // XUẤT FILE EXCEL (.CSV), QR CODE, CLOUD SETUP & MÔ PHỎNG TEST
+    // =========================================================================
     window.exportResultsCSV = function() {
-      const sorted = getSortedPlayers();
+      const sorted = Array.from(playersMap.values()).map(p => {
+        const st = computePlayerStats(p.answers);
+        return { ...p, totalPoints: st.totalPoints, score: st.score, totalTime: st.totalTime };
+      }).sort((a, b) => b.totalPoints - a.totalPoints || a.totalTime - b.totalTime);
+
       if (sorted.length === 0) {
-        showToast("No student results to export yet!");
+        showToast("No results available to export!");
         return;
       }
 
-      const headers = [
-        "Rank", "Student Name", "Team", "Total Points", "Correct (/10)", "Total Time (s)",
-        "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10"
-      ];
-
-      const rows = sorted.map((st, idx) => {
+      let csvContent = "\uFEFFRank,Student Name,Group,Total Points,Correct (Out of 10),Total Time (s),Q1,Q2,Q3,Q4,Q5,Q6,Q7,Q8,Q9,Q10\n";
+      sorted.forEach((p, idx) => {
         const qCols = QUIZ_QUESTIONS.map((_, qIdx) => {
-          const ans = st.answers && st.answers[String(qIdx)];
-          if (!ans) return "No Answer";
-          return ans.isCorrect ? `Correct (${ans.timeSec}s)` : `Wrong (${ans.timeSec}s)`;
-        });
-        return [
-          idx + 1,
-          `"${st.name.replace(/"/g, '""')}"`,
-          `Group ${st.group}`,
-          st.totalPoints,
-          `${st.correctCount}/10`,
-          st.totalTime.toFixed(1),
-          ...qCols
-        ].join(",");
+          const ans = p.answers && p.answers[String(qIdx)];
+          if (!ans) return "Skip";
+          return ans.isCorrect ? "Correct" : "Wrong";
+        }).join(",");
+        csvContent += `${idx + 1},"${p.name.replace(/"/g, '""')}",Group ${p.group},${p.totalPoints},${p.score},${p.totalTime.toFixed(1)},${qCols}\n`;
       });
 
-      const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
-      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.setAttribute("href", url);
-      link.setAttribute("download", `Class12A1_LiveQuiz_DetailedReport_${new Date().toISOString().slice(0,10)}.csv`);
+      link.setAttribute("download", "Class12A1_3D_DotProduct_LiveResults.csv");
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-      showToast("Exported Excel (.CSV) report!");
+      showToast("Exported Excel CSV with Q1–Q10 breakdown!");
     };
 
-    // Các hàm mở/đóng Modal cấu hình Cloud & QR giữ nguyên hoạt động
+    function getShareableQuizUrl() {
+      const baseUrl = window.location.href.split('?')[0];
+      if (HARDCODED_FIREBASE_CONFIG && HARDCODED_FIREBASE_CONFIG.apiKey) {
+        return baseUrl;
+      }
+      if (activeFirebaseConfig && activeFirebaseConfig.apiKey) {
+        const encodedCfg = encodeURIComponent(btoa(JSON.stringify(activeFirebaseConfig)));
+        return `${baseUrl}?cfg=${encodedCfg}`;
+      }
+      return baseUrl;
+    }
+
+    function updateLobbyQrImage() {
+      const shareUrl = getShareableQuizUrl();
+      const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(shareUrl)}`;
+      const lobbyQr = document.getElementById('tv-lobby-qr');
+      if (lobbyQr) lobbyQr.src = qrSrc;
+    }
+
+    window.toggleQrModal = function() {
+      const modal = document.getElementById('qr-modal');
+      modal.classList.toggle('hidden');
+      if (!modal.classList.contains('hidden')) {
+        const shareUrl = getShareableQuizUrl();
+        const isLocalFile = window.location.protocol === 'file:';
+        const warningEl = document.getElementById('qr-local-warning');
+        if (warningEl) warningEl.classList.toggle('hidden', !isLocalFile);
+
+        document.getElementById('current-url-text').textContent = shareUrl;
+        document.getElementById('qr-image').src = `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(shareUrl)}`;
+      }
+    };
+
+    window.copyQuizLink = function() {
+      const url = getShareableQuizUrl();
+      const tempInput = document.createElement('input');
+      tempInput.value = url;
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      document.body.removeChild(tempInput);
+      showToast("Quiz link copied to clipboard!");
+    };
+
     window.toggleCloudModal = function() {
       const modal = document.getElementById('cloud-setup-modal');
       modal.classList.toggle('hidden');
-      document.getElementById('cloud-config-error').classList.add('hidden');
       if (!modal.classList.contains('hidden') && activeFirebaseConfig) {
         document.getElementById('input-firebase-config').value = JSON.stringify(activeFirebaseConfig, null, 2);
       }
@@ -1521,105 +1702,79 @@
       const rawText = document.getElementById('input-firebase-config').value.trim();
       const errEl = document.getElementById('cloud-config-error');
       try {
-        const braceStart = rawText.indexOf('{');
-        const braceEnd = rawText.lastIndexOf('}');
-        if (braceStart === -1 || braceEnd === -1) throw new Error("No braces");
-        const objSlice = rawText.slice(braceStart, braceEnd + 1);
-        const normalizedJson = objSlice
-          .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
-          .replace(/'/g, '"')
-          .replace(/,\s*}/g, '}');
-        const parsed = JSON.parse(normalizedJson);
-        if (!parsed.apiKey || !parsed.projectId) throw new Error("Missing keys");
+        const startIdx = rawText.indexOf('{');
+        const endIdx = rawText.lastIndexOf('}');
+        if (startIdx === -1 || endIdx === -1) throw new Error("Missing braces");
+        const objStr = rawText.slice(startIdx, endIdx + 1);
+        const parsed = (new Function("return (" + objStr + ")"))();
+        if (!parsed || !parsed.apiKey || !parsed.projectId) throw new Error("Missing keys");
 
+        localStorage.setItem('quiz_12a1_firebase_cfg', JSON.stringify(parsed));
         errEl.classList.add('hidden');
-        try {
-          window['local' + 'Storage'].setItem('dot_product_fb_cfg', JSON.stringify(parsed));
-        } catch (e) {}
-        window.name = `FB_CFG:${JSON.stringify(parsed)}`;
-        const encoded = encodeURIComponent(btoa(JSON.stringify(parsed)));
-        window.history.replaceState({}, '', `${window.location.href.split('?')[0]}?cfg=${encoded}`);
         toggleCloudModal();
+        showToast("Cloud config saved! Connecting...");
         await initCloudSync();
-        showToast("Cloud Sync Saved Permanently! TV & 51 phones are now linked.");
+        updateLobbyQrImage();
       } catch (e) {
         errEl.classList.remove('hidden');
       }
     };
 
     window.clearSavedCloudConfig = function() {
-      try {
-        window['local' + 'Storage'].removeItem('dot_product_fb_cfg');
-      } catch (e) {}
-      window.name = "";
-      activeFirebaseConfig = null;
-      document.getElementById('input-firebase-config').value = "";
-      window.history.replaceState({}, '', window.location.href.split('?')[0]);
-      toggleCloudModal();
-      initCloudSync();
+      localStorage.removeItem('quiz_12a1_firebase_cfg');
+      document.getElementById('input-firebase-config').value = '';
+      showToast("Saved cloud config cleared.");
     };
 
-    window.toggleQrModal = function() {
-      const modal = document.getElementById('qr-modal');
-      modal.classList.toggle('hidden');
-      if (!modal.classList.contains('hidden')) {
-        const shareUrl = buildShareableQuizUrl();
-        document.getElementById('qr-local-warning').classList.toggle('hidden', !shareUrl.startsWith('file://'));
-        document.getElementById('current-url-text').textContent = shareUrl;
-        document.getElementById('qr-image').src = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(shareUrl)}`;
+    window.simulateLiveLobbyAndDemo = async function() {
+      const demoNames = [
+        { name: "Nguyen Minh Anh", group: 1 },
+        { name: "Tran Hoang Nam", group: 2 },
+        { name: "Le Thao Vy", group: 3 },
+        { name: "Pham Gia Huy", group: 4 },
+        { name: "Vo Khanh Linh", group: 1 }
+      ];
+
+      for (let i = 0; i < demoNames.length; i++) {
+        const d = demoNames[i];
+        const id = `demo_stu_${i + 1}`;
+        const ans = {};
+        if (sessionState.status !== 'lobby') {
+          for (let q = 0; q <= sessionState.qIndex; q++) {
+            const isCorrect = (i === 0) ? true : (Math.random() > 0.25);
+            const tSec = Number((1.8 + Math.random() * 4.5).toFixed(1));
+            const pts = isCorrect ? (500 + Math.round(500 * Math.max(0, 1 - tSec / 25))) : 0;
+            ans[String(q)] = {
+              chosenIndex: isCorrect ? QUIZ_QUESTIONS[q].correctIndex : (QUIZ_QUESTIONS[q].correctIndex + 1) % 4,
+              isCorrect,
+              timeSec: tSec,
+              points: pts
+            };
+          }
+        }
+        const st = computePlayerStats(ans);
+        const rec = {
+          id,
+          name: d.name,
+          group: d.group,
+          answers: ans,
+          totalPoints: st.totalPoints,
+          score: st.score,
+          totalTime: st.totalTime
+        };
+        playersMap.set(id, rec);
+        if (db && currentUser) {
+          await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'live_players', id), rec).catch(() => {});
+        }
       }
-    };
-
-    window.copyQuizLink = function() {
-      const shareUrl = buildShareableQuizUrl();
-      const tempInput = document.createElement('input');
-      tempInput.value = shareUrl;
-      document.body.appendChild(tempInput);
-      tempInput.select();
-      document.execCommand('copy');
-      document.body.removeChild(tempInput);
-      showToast("Quiz link copied!");
-    };
-
-    window.switchView = function(viewName) {
-      const studentView = document.getElementById('view-student');
-      const teacherView = document.getElementById('view-teacher');
-      const navStudent = document.getElementById('nav-student');
-      const navTeacher = document.getElementById('nav-teacher');
-
-      if (viewName === 'student') {
-        studentView.classList.remove('hidden');
-        teacherView.classList.add('hidden');
-        navStudent.className = "px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5";
-        navTeacher.className = "px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition flex items-center gap-1.5 relative";
-      } else {
-        studentView.classList.add('hidden');
-        teacherView.classList.remove('hidden');
-        navTeacher.className = "px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5 relative";
-        navStudent.className = "px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition flex items-center gap-1.5";
-      }
+      playJoinPopSFX();
       syncAllViews();
+      showToast("Added 5 demo students!");
     };
 
-    function escapeHtml(text) {
-      const div = document.createElement('div');
-      div.textContent = text;
-      return div.innerHTML;
-    }
-
-    function showToast(msg) {
-      const toast = document.getElementById('toast-banner');
-      toast.textContent = msg;
-      toast.classList.remove('opacity-0');
-      setTimeout(() => toast.classList.add('opacity-0'), 2400);
-    }
-
-    window.onload = async function () {
-      // Nếu mở trên màn hình rộng (máy tính giáo viên nối TV) -> tự động mở sẵn giao diện TV Presenter
-      if (window.innerWidth >= 1024) {
-        switchView('teacher');
-      }
+    window.onload = async function() {
       await initCloudSync();
+      updateLobbyQrImage();
     };
   </script>
 </body>
